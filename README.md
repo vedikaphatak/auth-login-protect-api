@@ -112,7 +112,7 @@ Swagger UI.
 
 ## Swagger UI screenshot
 
-![Swagger UI showing protected routes with bearer auth](./swagger-screenshot.png)
+![Swagger UI Screenshot](swagger-screenshot.png)
 
 ## Notes
 
