@@ -1,8 +1,9 @@
 import os
 from typing import Optional
-from fastapi import FastAPI, Header, Depends
+from fastapi import FastAPI, Depends
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import HTTPException
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from dotenv import load_dotenv
 from supabase import create_client, Client
@@ -107,22 +108,24 @@ async def public_info():
 
 
 # ---------------------------------------------------------
-# Stage 4 — Reusable auth Middleware (FastAPI Dependency)
+# Stage 4/5 — Reusable auth Middleware (FastAPI Dependency)
 #
-# This function does the token extraction + Supabase
-# verification ONCE. Any route that needs protection just
-# adds `user = Depends(get_current_user)` as a parameter,
-# instead of repeating this logic in every route.
+# HTTPBearer is what makes Swagger UI show the padlock icon
+# next to protected routes and the "Authorize" button at the
+# top of /docs. auto_error=False lets us return our own
+# custom {"error": "..."} message instead of FastAPI's default.
 # ---------------------------------------------------------
 
-async def get_current_user(authorization: Optional[str] = Header(None)):
-    if not authorization or not authorization.startswith("Bearer "):
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+async def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+):
+    if not credentials or not credentials.credentials:
         raise HTTPException(status_code=401, detail="Access token required")
 
-    parts = authorization.split(" ")
-    token = parts[1] if len(parts) > 1 else None
-    if not token:
-        raise HTTPException(status_code=401, detail="Access token required")
+    token = credentials.credentials
 
     try:
         result = supabase.auth.get_user(token)
