@@ -1,7 +1,8 @@
 import os
 from typing import Optional
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, Depends
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import HTTPException
 from pydantic import BaseModel
 from dotenv import load_dotenv
 from supabase import create_client, Client
@@ -94,7 +95,7 @@ async def login(payload: AuthRequest):
 
 
 # ---------------------------------------------------------
-# Stage 2 — Public & Protected Gates
+# Stage 2 — Public Gate
 # ---------------------------------------------------------
 
 @app.get("/public/info")
@@ -105,49 +106,83 @@ async def public_info():
     )
 
 
-@app.get("/protected/profile")
-async def protected_profile(authorization: Optional[str] = Header(None)):
-    # authorization header should look like: "Bearer <token>"
+# ---------------------------------------------------------
+# Stage 4 — Reusable auth Middleware (FastAPI Dependency)
+#
+# This function does the token extraction + Supabase
+# verification ONCE. Any route that needs protection just
+# adds `user = Depends(get_current_user)` as a parameter,
+# instead of repeating this logic in every route.
+# ---------------------------------------------------------
+
+async def get_current_user(authorization: Optional[str] = Header(None)):
     if not authorization or not authorization.startswith("Bearer "):
-        return JSONResponse(
-            status_code=401,
-            content={"error": "Access token required"},
-        )
+        raise HTTPException(status_code=401, detail="Access token required")
 
-    token = authorization.split(" ")[1] if len(authorization.split(" ")) > 1 else None
+    parts = authorization.split(" ")
+    token = parts[1] if len(parts) > 1 else None
     if not token:
-        return JSONResponse(
-            status_code=401,
-            content={"error": "Access token required"},
-        )
+        raise HTTPException(status_code=401, detail="Access token required")
 
-    # Stage 3: actually verify the token with Supabase
     try:
         result = supabase.auth.get_user(token)
         user = result.user
-
         if not user:
-            return JSONResponse(
-                status_code=401,
-                content={"error": "Invalid or expired token"},
-            )
-
-        return JSONResponse(
-            status_code=200,
-            content={
-                "id": user.id,
-                "email": user.email,
-                "created_at": str(user.created_at),
-            },
-        )
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
+    except HTTPException:
+        raise
     except Exception:
-        return JSONResponse(
-            status_code=401,
-            content={"error": "Invalid or expired token"},
-        )
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+    # Pass both the user object and the raw token forward —
+    # logout needs the token itself, not just the user info.
+    return {"user": user, "token": token}
+
+
+# Custom handler so our 401s come back as {"error": "..."} to
+# match the assignment's required response shape.
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request, exc: HTTPException):
+    return JSONResponse(status_code=exc.status_code, content={"error": exc.detail})
 
 
 # ---------------------------------------------------------
-# Stage 4 route (logout + middleware) will be added here
-# in the next stage.
+# Stage 3 — Protected routes (now using the middleware)
 # ---------------------------------------------------------
+
+@app.get("/protected/profile")
+async def protected_profile(current=Depends(get_current_user)):
+    user = current["user"]
+    return JSONResponse(
+        status_code=200,
+        content={
+            "id": user.id,
+            "email": user.email,
+            "created_at": str(user.created_at),
+        },
+    )
+
+
+@app.get("/protected/dashboard")
+async def protected_dashboard(current=Depends(get_current_user)):
+    user = current["user"]
+    return JSONResponse(
+        status_code=200,
+        content={"message": f"Welcome to your dashboard, {user.email}!"},
+    )
+
+
+# ---------------------------------------------------------
+# Stage 4 — Logout (protected route, uses the middleware)
+# ---------------------------------------------------------
+
+@app.post("/auth/logout")
+async def logout(current=Depends(get_current_user)):
+    token = current["token"]
+    try:
+        supabase.auth.sign_out(token)
+    except Exception:
+        # Even if Supabase sign_out has an issue, the client should
+        # discard the token on their end, so we still return 204.
+        pass
+    return JSONResponse(status_code=204, content=None)
